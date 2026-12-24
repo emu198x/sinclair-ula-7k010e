@@ -1,9 +1,7 @@
 //! Sinclair 7K010E ULA — the 128K / +2 ZX Spectrum's custom chip.
 //!
-//! Source references:
-//! - `knowledge/chips/sinclair-7k010e.md`
-//! - `knowledge/systems/spectrum/contention.md`
-//! - Adapted from `../Emu198x-Older/crates/sinclair-ula-7k010e/src/lib.rs`
+//! The main source is Chris Smith's *The ZX Spectrum ULA*, cited by chapter or
+//! page where the code follows it.
 //!
 //! Same contention model as the Ferranti (48K) but different timing:
 //! - Crystal: 17,734,475 Hz (4× PAL subcarrier)
@@ -87,26 +85,34 @@ impl Ula for SinclairUla {
 
         e.tick_rendering(memory, framebuffer, snow);
 
-        // FUSE spec128 uses the same early/late port rules as spec48,
-        // with odd paged RAM banks contended. Score these independently
-        // in machine-sinclair-zx-spectrum-128k/tests/io_contention_oracle.rs.
-        if let Some(phase) = phase {
-            let contended_addr = memory.is_contended(cpu_addr);
-            let arming = e.gate_arms_this_halfcycle();
-            let ula_port = cpu_addr & 1 == 0;
-            // T1 falling: memory access or the first port lookup.
-            let mem_contention = contended_addr && arming && !cpu_mreq && !cpu_iorq;
-            // Even ports: one further lookup at T2 falling, regardless
-            // of the page. Freeze the previous pin while the CPU stalls.
-            let port_answered = ula_port && arming && cpu_iorq && !e.z80_iorq_prev;
-            // Odd contended ports: three further falling-edge lookups.
-            let port_unanswered = contended_addr && !ula_port && arming && cpu_iorq;
+        // Smith calls this ULA "almost identical" to the 5C and 6C (ch. 24 p.
+        // 253), so it gets the 6C001's contention handler (Figure 18-15, p. 206).
+        //
+        // The figure latches /MREQ and the port request as the CPU clock rises,
+        // into MREQT23 and IOREQTW3. Only a falling edge can be held, and on that
+        // tick the engine's `z80_*_prev` are the pins as they were at the rising
+        // edge before it, which is what those latches hold. The engine's own
+        // `mreq_t23` and `ioreq_tw3` are not used: they take the pins at the
+        // falling edge, so one access would cancel the wait of the next.
+        //
+        // The live /MREQ is not in the figure. The Z80 never lowers /MREQ between
+        // a rising edge and the falling edge after it, so it changes nothing in a
+        // real access. It keeps a request that a caller presents without that
+        // rising edge from being held.
+        let ula_port = cpu_addr & 1 == 0;
+        let mreq_seen = cpu_mreq || e.z80_mreq_prev;
+        let port_latched = ula_port && e.z80_iorq_prev;
 
-            let contention = mem_contention || port_answered || port_unanswered;
-            e.cpu_clock = !(contention && DELAY_TABLE_48K[phase]);
-        } else {
-            e.cpu_clock = true;
-        }
+        // A contended address waits until its /MREQ is seen. An odd port never
+        // latches anything, so it can wait in every T-state.
+        let memory_wait = memory.is_contended(cpu_addr) && !mreq_seen;
+        let port_wait = ula_port && cpu_iorq;
+
+        let hold = phase.is_some_and(|count| DELAY_TABLE_48K[count])
+            && e.gate_arms_this_halfcycle()
+            && !port_latched
+            && (memory_wait || port_wait);
+        e.cpu_clock = !hold;
 
         e.track_z80_clock(cpu_iorq, cpu_mreq, cpu_iorq && (cpu_addr & 1) == 0);
     }
@@ -137,7 +143,7 @@ impl Ula for SinclairUla {
     /// Smith judges the 7000-series array likely to share the 6000
     /// series' component values, so the bias at the EAR comparator is the
     /// 6C's: only the speaker bit lifts it past the threshold (ch. 20,
-    /// Table 20-2). FUSE treats the 128K as Issue 3 the same way.
+    /// Table 20-2).
     fn read_fe(&self, port: u16, keyboard: &[u8; 8]) -> u8 {
         let ear = if self.engine.beeper { 0x40 } else { 0x00 };
         (self.engine.read_fe(port, keyboard) & !0x40) | ear
@@ -182,9 +188,6 @@ mod tests {
     /// once `MREQ` is low again it has no memory of the access — so this
     /// cannot pass vacuously, and it does fail against the old gate.
     #[test]
-    #[ignore = "KNOWN DIVERGENCE: passes only with the MREQT23 latch wired into the gate; \
-                blocked on the floating-bus derivation — see \
-                knowledge/decisions/spectrum-contention-vs-floating-bus.md"]
     fn a_committed_access_suppresses_contention_that_would_otherwise_fire() {
         fn clock_trace(commit: bool) -> Vec<bool> {
             let mut ula = SinclairUla::new();
