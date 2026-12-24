@@ -86,13 +86,13 @@ recovered exactly.
 
 Each row is a group of unit tests in the crate's
 [source](https://github.com/emu198x/sinclair-ula-7k010e/blob/main/crates/emu198x-sinclair-ula-7k010e/src/lib.rs).
-FUSE is an emulator, not a measurement of hardware. *Smith* is Chris Smith's
+*Smith* is Chris Smith's
 *The ZX Spectrum ULA*.
 
 | Area | Checked against |
 |---|---|
-| Port contention rules | A code comment says FUSE's 128K model uses the same early and late port rules as its 48K. It points to a test in the `machine-sinclair-zx-spectrum-128k` repository for the independent score. I have not read that test |
-| Port `$FE` bit 6 | Smith, chapter 24 p. 255 and chapter 20 table 20-2, as cited in a code comment; FUSE treats the 128K the same way |
+| When the CPU clock is held | The Ferranti 6C001's circuit, Smith figure 18-15. Smith calls this chip "almost identical" to the 5C and 6C (chapter 24, p. 253) |
+| Port `$FE` bit 6 | Smith, chapter 24 p. 255 and chapter 20 table 20-2, as cited in a code comment |
 | Snow: which fetch is hit | The test describes the mechanism as a refresh row in the fetch's own column. It cites no source |
 | Frame size, interrupt pulse, grey +2 interrupt phase, floating bus, contention stalls | Expected values in the tests. The tests name no outside source |
 
@@ -106,12 +106,7 @@ Every Emu198x chip shares one issue tracker, in the
 where this chip's issues carry the `chip:sinclair-ula-7k010e` label. This list
 was last checked against it on 10 December 2026.
 
-- **A committed access does not suppress contention.** The shared engine has no
-  `MREQT23` term, so a memory access that has already committed does not
-  suppress contention that would otherwise fire. This crate carries an ignored
-  test for it, `a_committed_access_suppresses_contention_that_would_otherwise_fire`.
-  About 40 lines of this repository's test code are uncovered until it runs.
-  ([emu198x#2658](https://github.com/emu198x/emu198x/issues/2658))
+None that I know of.
 
 ## Uncertainties
 
