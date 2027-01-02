@@ -13,7 +13,9 @@
 use emu198x_bus_sinclair_zx_spectrum::MemoryBus;
 use emu198x_bus_sinclair_zx_spectrum::Ula;
 use emu198x_bus_sinclair_zx_spectrum::timing::{self, FrameTiming};
-use emu198x_sinclair_zx_spectrum_ula::{self as ula_engine, DELAY_TABLE_48K, FreeRun, UlaEngine};
+use emu198x_sinclair_zx_spectrum_ula::{
+    self as ula_engine, DELAY_TABLE_48K, FreeRun, UlaEngine, UlaPlus,
+};
 
 /// Sinclair 7K010E ULA — the 128K / +2 ZX Spectrum's custom chip.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -38,6 +40,24 @@ impl SinclairUla {
     #[must_use]
     pub fn speaker(&self) -> bool {
         self.engine.beeper
+    }
+
+    /// Fits a ULAplus to the chip, or takes it out with `None`. The machine
+    /// saves one apart from the rest of the chip; see
+    /// [`UlaEngine::set_ulaplus`].
+    pub fn set_ulaplus(&mut self, ulaplus: Option<UlaPlus>) {
+        self.engine.set_ulaplus(ulaplus);
+    }
+
+    /// The ULAplus, if one is fitted.
+    #[must_use]
+    pub fn ulaplus(&self) -> Option<&UlaPlus> {
+        self.engine.ulaplus()
+    }
+
+    /// The ULAplus, to write to. Call [`Self::settle`] first.
+    pub fn ulaplus_mut(&mut self) -> Option<&mut UlaPlus> {
+        self.engine.ulaplus_mut()
     }
 
     /// Reinstall the 128K timing config after a snapshot restore.
@@ -149,7 +169,10 @@ impl SinclairUla {
         // a rising edge and the falling edge after it, so it changes nothing in a
         // real access. It keeps a request that a caller presents without that
         // rising edge from being held.
-        let ula_port = cpu_addr & 1 == 0;
+        let mut ula_port = cpu_addr & 1 == 0;
+        if cpu_iorq && e.is_ulaplus_port(cpu_addr) {
+            ula_port = true;
+        }
         let mreq_seen = cpu_mreq || e.z80_mreq_prev;
         let port_latched = ula_port && e.z80_iorq_prev;
 
@@ -164,7 +187,7 @@ impl SinclairUla {
             && (memory_wait || port_wait);
         e.cpu_clock = !hold;
 
-        e.track_z80_clock(cpu_iorq, cpu_mreq, cpu_iorq && (cpu_addr & 1) == 0);
+        e.track_z80_clock(cpu_iorq, cpu_mreq, cpu_iorq && ula_port);
     }
 }
 
@@ -687,6 +710,20 @@ mod tests {
         ready_to_contend(&mut ula);
         ula.tick(&UNCONTENDED, 0x00FE, false, true, false, &mut fb);
         assert!(!ula.cpu_clock_active(), "the ULA answers even ports");
+    }
+
+    #[test]
+    fn a_ulaplus_port_is_contended_like_an_even_one_when_it_is_fitted() {
+        for port in [0xBF3B, 0xFF3B] {
+            for fitted in [false, true] {
+                let mut ula = SinclairUla::new();
+                let mut fb = framebuffer();
+                ula.set_ulaplus(fitted.then(|| UlaPlus::new(&fb)));
+                ready_to_contend(&mut ula);
+                ula.tick(&UNCONTENDED, port, false, true, false, &mut fb);
+                assert_eq!(!ula.cpu_clock_active(), fitted, "{port:04X}");
+            }
+        }
     }
 
     #[test]
